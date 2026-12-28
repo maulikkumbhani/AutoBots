@@ -30,6 +30,10 @@ import {
   Unlock,
   Database,
   HardDrive,
+  Newspaper,
+  Compass,
+  Award,
+  AlertTriangle,
 } from "lucide-react";
 import { TradingViewChart } from "./TradingViewChart";
 import { ServerConnectionModal } from "./ServerConnectionModal";
@@ -59,6 +63,9 @@ import {
   fetchDatabaseStatus,
   fetchDatabaseActivity,
   syncDatabaseNow,
+  fetchTrendlineAnalysis,
+  executeTrendlineCall,
+  fetchXauusdNewsStability,
   DatabaseStatusResponse,
   DatabaseActivityItem,
   RecordedMT5Trade,
@@ -68,6 +75,8 @@ import {
   StrategyAllocationsResponse,
   StrategyAllocationItem,
   MarketFlowAnalysisResponse,
+  TrendlineAnalysisResponse,
+  XauusdNewsStabilityResponse,
 } from "../api";
 import { getStoredItem, setStoredItem } from "../utils/storage";
 
@@ -119,14 +128,25 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
   const [ledgerStatus, setLedgerStatus] = useState<"all" | "open" | "closed">(() =>
     getStoredItem<"all" | "open" | "closed">("xau_ledger_status", "all")
   );
+  const [ledgerOutcome, setLedgerOutcome] = useState<"all" | "win" | "loss">(() =>
+    getStoredItem<"all" | "win" | "loss">("xau_ledger_outcome", "all")
+  );
+  const [showTrendlineOverlay, setShowTrendlineOverlay] = useState<boolean>(() =>
+    getStoredItem<boolean>("xau_show_trendlines", true)
+  );
+  const [autoTrendlineMT5, setAutoTrendlineMT5] = useState<boolean>(() =>
+    getStoredItem<boolean>("xau_auto_trendline_mt5", true)
+  );
 
-  // Strategy, FVG, Volume Optimization & Market Flow Data
+  // Strategy, FVG, Volume Optimization, Market Flow, Trendline & News Stability Data
   const [strategyMatrix, setStrategyMatrix] = useState<StrategyPerformanceItem[]>([]);
   const [isolatedStrategyId, setIsolatedStrategyId] = useState<string>(() =>
     getStoredItem<string>("xau_isolated_strat", "ALL")
   );
   const [allocationsData, setAllocationsData] = useState<StrategyAllocationsResponse | null>(null);
   const [marketFlowData, setMarketFlowData] = useState<MarketFlowAnalysisResponse | null>(null);
+  const [trendlineData, setTrendlineData] = useState<TrendlineAnalysisResponse | null>(null);
+  const [newsStabilityData, setNewsStabilityData] = useState<XauusdNewsStabilityResponse | null>(null);
   const [burstCount, setBurstCount] = useState<number>(() =>
     getStoredItem<number>("xau_burst_count", 25)
   );
@@ -139,6 +159,8 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
     total_trades: number;
     open_count?: number;
     closed_count?: number;
+    all_wins_count?: number;
+    all_losses_count?: number;
     wins: number;
     losses: number;
     win_rate: number;
@@ -146,6 +168,12 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
     gross_profit: number;
     gross_loss: number;
     profit_factor: number;
+    avg_win?: number;
+    avg_loss?: number;
+    best_trade?: number;
+    worst_trade?: number;
+    best_strategy?: string;
+    best_timeframe?: string;
     current_equity: number;
     current_balance: number;
     trades: RecordedMT5Trade[];
@@ -153,6 +181,8 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
     total_trades: 0,
     open_count: 0,
     closed_count: 0,
+    all_wins_count: 0,
+    all_losses_count: 0,
     wins: 0,
     losses: 0,
     win_rate: 0,
@@ -160,6 +190,12 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
     gross_profit: 0,
     gross_loss: 0,
     profit_factor: 1,
+    avg_win: 0,
+    avg_loss: 0,
+    best_trade: 0,
+    worst_trade: 0,
+    best_strategy: "N/A",
+    best_timeframe: "N/A",
     current_equity: 100000,
     current_balance: 100000,
     trades: [],
@@ -173,6 +209,9 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
   useEffect(() => { setStoredItem("xau_ledger_period", ledgerPeriod); }, [ledgerPeriod]);
   useEffect(() => { setStoredItem("xau_ledger_strategy", ledgerStrategy); }, [ledgerStrategy]);
   useEffect(() => { setStoredItem("xau_ledger_status", ledgerStatus); }, [ledgerStatus]);
+  useEffect(() => { setStoredItem("xau_ledger_outcome", ledgerOutcome); }, [ledgerOutcome]);
+  useEffect(() => { setStoredItem("xau_show_trendlines", showTrendlineOverlay); }, [showTrendlineOverlay]);
+  useEffect(() => { setStoredItem("xau_auto_trendline_mt5", autoTrendlineMT5); }, [autoTrendlineMT5]);
   useEffect(() => { setStoredItem("xau_burst_count", burstCount); }, [burstCount]);
   useEffect(() => { setStoredItem("xau_burst_target", burstProfitTarget); }, [burstProfitTarget]);
   useEffect(() => { setStoredItem("xau_isolated_strat", isolatedStrategyId); }, [isolatedStrategyId]);
@@ -238,15 +277,17 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
 
       fetchDatabaseStatus().then((st) => setDbStats(st)).catch(() => {});
 
-      const [cData, indData, matrixRes, tradesRes, fvgRes, volRes, allocRes, flowRes] = await Promise.all([
+      const [cData, indData, matrixRes, tradesRes, fvgRes, volRes, allocRes, flowRes, trendRes, newsRes] = await Promise.all([
         fetchCandles(symbol, timeframe, 15).catch(() => []),
         fetchIndicators(symbol, timeframe, 20).catch(() => []),
         fetchStrategyPerformance().catch(() => null),
-        fetchMT5Trades(ledgerTimeframe, ledgerPeriod, ledgerStrategy, ledgerStatus).catch(() => null),
+        fetchMT5Trades(ledgerTimeframe, ledgerPeriod, ledgerStrategy, ledgerStatus, ledgerOutcome).catch(() => null),
         fetchFvgAnalysis(symbol).catch(() => null),
         fetchVolumeOptimization(symbol).catch(() => null),
         fetchStrategyAllocations().catch(() => null),
         fetchMarketFlow(symbol).catch(() => null),
+        fetchTrendlineAnalysis(symbol, timeframe).catch(() => null),
+        fetchXauusdNewsStability(symbol, timeframe).catch(() => null),
       ]);
 
       if (cData && cData.length > 0) setCandles(cData);
@@ -260,6 +301,13 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
       if (volRes) setVolumeData(volRes);
       if (allocRes) setAllocationsData(allocRes);
       if (flowRes) setMarketFlowData(flowRes);
+      if (trendRes) {
+        setTrendlineData(trendRes);
+        if (typeof trendRes.auto_trade_trendline === "boolean") {
+          setAutoTrendlineMT5(trendRes.auto_trade_trendline);
+        }
+      }
+      if (newsRes) setNewsStabilityData(newsRes);
     } catch (e) {
       console.error("Error loading XAUUSD heavy data:", e);
     } finally {
@@ -275,7 +323,7 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
   // Setup separate intervals: fast tick (3s), heavy data (15s), and immediate reload on filter changes
   useEffect(() => {
     loadHeavyData();
-  }, [timeframe, ledgerTimeframe, ledgerPeriod, ledgerStrategy, ledgerStatus]);
+  }, [timeframe, ledgerTimeframe, ledgerPeriod, ledgerStrategy, ledgerStatus, ledgerOutcome]);
 
   useEffect(() => {
     pollFastTick();
@@ -285,7 +333,70 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
       clearInterval(fastInterval);
       clearInterval(heavyInterval);
     };
-  }, [symbol, timeframe, ledgerTimeframe, ledgerPeriod, ledgerStrategy]);
+  }, [symbol, timeframe, ledgerTimeframe, ledgerPeriod, ledgerStrategy, ledgerStatus, ledgerOutcome]);
+
+  // Auto-MT5 Trendline Dispatch & Exit Guard
+  const lastAutoDispatchedTrendRef = useRef<string>("");
+  useEffect(() => {
+    if (!trendlineData || !autoTrendlineMT5 || !botRunning) return;
+    const act = trendlineData.action_call;
+    if (!["BUY", "SELL", "EXIT_LONG", "EXIT_SHORT"].includes(act)) return;
+    const sigKey = `${trendlineData.timeframe}:${act}:${trendlineData.entry_price}:${trendlineData.timestamp}`;
+    if (sigKey === lastAutoDispatchedTrendRef.current) return;
+    lastAutoDispatchedTrendRef.current = sigKey;
+    const chosenLots = (volumeData?.mode === "DYNAMIC_AUTO" && volumeData?.recommended_lots) ? volumeData.recommended_lots : lotSize;
+    executeTrendlineCall({
+      symbol,
+      timeframe,
+      lots: chosenLots,
+      force_manual: false,
+    })
+      .then((res) => {
+        if (res?.executed) {
+          setActionMessage(`📈 AUTO-TRENDLINE MT5: ${res.message}`);
+          setTimeout(() => setActionMessage(null), 5000);
+          loadHeavyData();
+        }
+      })
+      .catch(() => {});
+  }, [trendlineData, autoTrendlineMT5, botRunning]);
+
+  const handleExecuteTrendlineCall = async () => {
+    setIsExecuting(true);
+    setActionMessage(null);
+    try {
+      const chosenLots = (volumeData?.mode === "DYNAMIC_AUTO" && volumeData?.recommended_lots) ? volumeData.recommended_lots : lotSize;
+      const res = await executeTrendlineCall({
+        symbol,
+        timeframe,
+        lots: chosenLots,
+        force_manual: true,
+      });
+      setActionMessage(`🎯 ${res.message || "Trendline call dispatched to MT5."}`);
+      setTimeout(() => setActionMessage(null), 5000);
+      loadData();
+    } catch (e: any) {
+      setActionMessage(`❌ Trendline Execution Error: ${e.message}`);
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
+  const handleToggleAutoTrendline = async () => {
+    const nextState = !autoTrendlineMT5;
+    try {
+      await executeTrendlineCall({ toggle_auto: nextState });
+      setAutoTrendlineMT5(nextState);
+      setActionMessage(
+        nextState
+          ? "🤖 Auto-MT5 Break & Retest Execution ENABLED (signals & exits auto-dispatch cleanly)."
+          : "⏸ Auto-MT5 Trendline Dispatch PAUSED (manual 1-click still active)."
+      );
+      setTimeout(() => setActionMessage(null), 4000);
+    } catch (e: any) {
+      setActionMessage(`❌ Toggle Error: ${e.message}`);
+    }
+  };
 
   // Strategy Isolation Handler
   const handleIsolateStrategy = async (stratId: string) => {
@@ -937,6 +1048,21 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <button
+                  onClick={() => setShowTrendlineOverlay(!showTrendlineOverlay)}
+                  style={{
+                    padding: "4px 10px",
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    borderRadius: "6px",
+                    border: `1px solid ${showTrendlineOverlay ? "rgba(16,185,129,0.5)" : "rgba(255,255,255,0.12)"}`,
+                    cursor: "pointer",
+                    background: showTrendlineOverlay ? "rgba(16,185,129,0.15)" : "rgba(255,255,255,0.04)",
+                    color: showTrendlineOverlay ? "#34d399" : "#94a3b8",
+                  }}
+                >
+                  📈 Trendlines {showTrendlineOverlay ? "ON" : "OFF"}
+                </button>
                 <span style={{ fontSize: "11px", color: "#34d399", display: "flex", alignItems: "center", gap: "4px" }}>
                   <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#34d399" }}></span>
                   1s Live Ticks
@@ -962,8 +1088,432 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                 candles={candles}
                 currentPrice={curPrice}
                 indicators={indicators}
+                showTrendlines={showTrendlineOverlay}
+                trendlineSegments={trendlineData?.trendlines || null}
+                signalMarkers={trendlineData?.markers || []}
+                entryPrice={trendlineData?.entry_price || fvgData?.entry_price || null}
+                targetPrice={trendlineData?.take_profit || fvgData?.take_profit || null}
+                stopLossPrice={trendlineData?.stop_loss || fvgData?.stop_loss || null}
               />
             </div>
+
+            {/* THE FIX - Break & Retest Trendline Strategy Call & Exit Engine */}
+            {trendlineData && (
+              <div style={{
+                background: "linear-gradient(135deg, rgba(16, 185, 129, 0.1) 0%, rgba(15, 23, 42, 0.95) 100%)",
+                border: `1px solid ${
+                  trendlineData.action_call.includes("EXIT")
+                    ? "rgba(239, 68, 68, 0.6)"
+                    : trendlineData.action_call === "BUY" || trendlineData.action_call === "PREPARE_BUY"
+                    ? "rgba(16, 185, 129, 0.55)"
+                    : trendlineData.action_call === "SELL" || trendlineData.action_call === "PREPARE_SELL"
+                    ? "rgba(239, 68, 68, 0.55)"
+                    : "rgba(245, 158, 11, 0.4)"
+                }`,
+                borderRadius: "12px",
+                padding: "16px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                marginBottom: "16px"
+              }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <Compass size={17} color="#f59e0b" />
+                    <span style={{ fontSize: "13px", fontWeight: 900, color: "#fff" }}>
+                      📐 THE FIX — TRENDLINE BREAK & RETEST LIVE CALL ({trendlineData.timeframe?.toUpperCase()})
+                    </span>
+                    <span style={{
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      padding: "2px 7px",
+                      borderRadius: "4px",
+                      background: "rgba(245, 158, 11, 0.18)",
+                      color: "#f59e0b"
+                    }}>
+                      3-STEP AUTO ENTRY & EXIT
+                    </span>
+                  </div>
+
+                  <span style={{
+                    fontSize: "12px",
+                    fontWeight: 900,
+                    padding: "4px 12px",
+                    borderRadius: "6px",
+                    background: trendlineData.action_call.includes("BUY") || trendlineData.action_call === "HOLD_LONG"
+                      ? "rgba(16, 185, 129, 0.25)"
+                      : trendlineData.action_call.includes("SELL") || trendlineData.action_call.includes("EXIT") || trendlineData.action_call === "HOLD_SHORT"
+                      ? "rgba(239, 68, 68, 0.25)"
+                      : "rgba(245, 158, 11, 0.2)",
+                    color: trendlineData.action_call.includes("BUY") || trendlineData.action_call === "HOLD_LONG"
+                      ? "#34d399"
+                      : trendlineData.action_call.includes("SELL") || trendlineData.action_call.includes("EXIT") || trendlineData.action_call === "HOLD_SHORT"
+                      ? "#f87171"
+                      : "#fbbf24",
+                    border: "1px solid currentColor"
+                  }}>
+                    CALL: {trendlineData.action_call.replace(/_/g, " ")}
+                  </span>
+                </div>
+
+                {/* Plain-English Decision Call & Exit Alert */}
+                <div style={{ fontSize: "12px", color: "#e2e8f0", background: "#020617", padding: "10px 12px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                  <strong>Live Guidance:</strong> {trendlineData.headline}
+                </div>
+
+                {trendlineData.exit_alert && (
+                  <div style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    fontSize: "12px",
+                    fontWeight: 800,
+                    color: "#fca5a5",
+                    background: "rgba(239, 68, 68, 0.16)",
+                    border: "1px solid rgba(239, 68, 68, 0.45)",
+                    padding: "8px 12px",
+                    borderRadius: "8px"
+                  }}>
+                    <AlertTriangle size={15} color="#f87171" />
+                    <span>EXIT ALERT: {trendlineData.exit_alert}</span>
+                  </div>
+                )}
+
+                {/* Trendline Structure Levels Grid */}
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(5, 1fr)", gap: "8px", background: "#020617", padding: "12px", borderRadius: "8px" }}>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-dim)" }}>RESISTANCE LINE</div>
+                    <div style={{ fontSize: "13px", fontWeight: 900, color: "#f87171" }}>
+                      {trendlineData.resistance_level ? `$${trendlineData.resistance_level.toFixed(2)}` : "Scanning"}
+                    </div>
+                    <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>{trendlineData.resistance_touches} pivot touches</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-dim)" }}>SUPPORT LINE</div>
+                    <div style={{ fontSize: "13px", fontWeight: 900, color: "#34d399" }}>
+                      {trendlineData.support_level ? `$${trendlineData.support_level.toFixed(2)}` : "Scanning"}
+                    </div>
+                    <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>{trendlineData.support_touches} pivot touches</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-dim)" }}>ENTRY / TRIGGER</div>
+                    <div style={{ fontSize: "13px", fontWeight: 900, color: "#fff" }}>
+                      ${trendlineData.entry_price.toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: "9px", color: "#38bdf8" }}>ATR: ${trendlineData.atr.toFixed(2)} pts</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-dim)" }}>TAKE PROFIT (S&R)</div>
+                    <div style={{ fontSize: "13px", fontWeight: 900, color: "#34d399" }}>
+                      ${trendlineData.take_profit.toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: "9px", color: "#f59e0b" }}>R:R {trendlineData.reward_risk_ratio}x</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "10px", color: "var(--text-dim)" }}>STRUCTURAL SL</div>
+                    <div style={{ fontSize: "13px", fontWeight: 900, color: "#f87171" }}>
+                      ${trendlineData.stop_loss.toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>Trailing Swing/Line</div>
+                  </div>
+                </div>
+
+                {/* 3-Step State Machine Indicator + MT5 Execution Buttons */}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+                  <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                    {[
+                      {
+                        label: "1. Break Close",
+                        active: trendlineData.state_machine.long_state >= 1 || trendlineData.state_machine.short_state >= 1 || trendlineData.action_call === "BUY" || trendlineData.action_call === "SELL",
+                      },
+                      {
+                        label: "2. Trendline Retest",
+                        active: trendlineData.state_machine.long_state >= 2 || trendlineData.state_machine.short_state >= 2 || trendlineData.action_call === "BUY" || trendlineData.action_call === "SELL",
+                      },
+                      {
+                        label: "3. Entry / Exit Signal",
+                        active: ["BUY", "SELL", "EXIT_LONG", "EXIT_SHORT", "HOLD_LONG", "HOLD_SHORT"].includes(trendlineData.action_call),
+                      },
+                    ].map((st) => (
+                      <span
+                        key={st.label}
+                        style={{
+                          padding: "3px 8px",
+                          fontSize: "10px",
+                          fontWeight: 800,
+                          borderRadius: "4px",
+                          background: st.active ? "rgba(16, 185, 129, 0.22)" : "rgba(255,255,255,0.04)",
+                          color: st.active ? "#34d399" : "#64748b",
+                          border: `1px solid ${st.active ? "rgba(16,185,129,0.45)" : "rgba(255,255,255,0.08)"}`,
+                        }}
+                      >
+                        {st.active ? "✓ " : "○ "}
+                        {st.label}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <button
+                      onClick={handleToggleAutoTrendline}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: "11px",
+                        fontWeight: 800,
+                        borderRadius: "6px",
+                        border: `1px solid ${autoTrendlineMT5 ? "rgba(16,185,129,0.5)" : "rgba(148,163,184,0.3)"}`,
+                        cursor: "pointer",
+                        background: autoTrendlineMT5 ? "rgba(16, 185, 129, 0.16)" : "rgba(148, 163, 184, 0.1)",
+                        color: autoTrendlineMT5 ? "#34d399" : "#cbd5e1",
+                      }}
+                    >
+                      {autoTrendlineMT5 ? "🤖 Auto-MT5 Trendline: ON" : "⏸ Auto-MT5: PAUSED"}
+                    </button>
+
+                    <button
+                      onClick={handleExecuteTrendlineCall}
+                      disabled={isExecuting}
+                      style={{
+                        padding: "6px 14px",
+                        fontSize: "11px",
+                        fontWeight: 900,
+                        borderRadius: "6px",
+                        border: "none",
+                        cursor: "pointer",
+                        background: trendlineData.action_call.includes("EXIT")
+                          ? "linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)"
+                          : trendlineData.recommended_side === "BUY"
+                          ? "linear-gradient(135deg, #10b981 0%, #059669 100%)"
+                          : "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)",
+                        color: "#fff",
+                      }}
+                    >
+                      {trendlineData.action_call.includes("EXIT")
+                        ? "🚪 Execute Trendline EXIT on MT5"
+                        : `⚡ Dispatch ${trendlineData.recommended_side} to MT5`}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Recent Trendline Signal / Exit Events */}
+                {trendlineData.recent_events && trendlineData.recent_events.length > 0 && (
+                  <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "6px" }}>
+                    {trendlineData.recent_events.slice(0, 4).map((ev, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          background: "rgba(2, 6, 23, 0.75)",
+                          border: "1px solid rgba(255,255,255,0.06)",
+                          borderRadius: "6px",
+                          padding: "7px 10px",
+                          fontSize: "10px",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "6px"
+                        }}
+                      >
+                        <span style={{
+                          fontWeight: 900,
+                          color: ev.type === "BUY" ? "#34d399" : ev.type === "SELL" ? "#f87171" : "#fbbf24"
+                        }}>
+                          {ev.type}
+                        </span>
+                        <span style={{ color: "#cbd5e1", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {ev.detail}
+                        </span>
+                        <span style={{ color: "var(--text-dim)", fontFamily: "monospace" }}>
+                          ${Number(ev.price).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Gold News & Most Stable Trading Timeline Intelligence */}
+            {newsStabilityData && (
+              <div style={{
+                background: "linear-gradient(135deg, rgba(245, 158, 11, 0.08) 0%, rgba(15, 23, 42, 0.94) 100%)",
+                border: "1px solid rgba(245, 158, 11, 0.32)",
+                borderRadius: "12px",
+                padding: "16px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                marginBottom: "16px"
+              }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <Newspaper size={16} color="#f59e0b" />
+                    <span style={{ fontSize: "13px", fontWeight: 900, color: "#fff" }}>
+                      📰 GOLD NEWS & MOST STABLE MARKET TIMELINE (IST)
+                    </span>
+                  </div>
+
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                    <span style={{
+                      fontSize: "10px",
+                      fontWeight: 900,
+                      padding: "3px 8px",
+                      borderRadius: "4px",
+                      background: newsStabilityData.stability_score >= 75
+                        ? "rgba(16, 185, 129, 0.2)"
+                        : newsStabilityData.stability_score >= 55
+                        ? "rgba(245, 158, 11, 0.2)"
+                        : "rgba(239, 68, 68, 0.2)",
+                      color: newsStabilityData.stability_score >= 75
+                        ? "#34d399"
+                        : newsStabilityData.stability_score >= 55
+                        ? "#fbbf24"
+                        : "#f87171",
+                    }}>
+                      STABILITY: {newsStabilityData.stability_score}/100 ({newsStabilityData.stability_regime})
+                    </span>
+
+                    <span style={{
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      padding: "3px 8px",
+                      borderRadius: "4px",
+                      background: newsStabilityData.macro_news_bias === "BULLISH_GOLD"
+                        ? "rgba(16, 185, 129, 0.16)"
+                        : newsStabilityData.macro_news_bias === "BEARISH_GOLD"
+                        ? "rgba(239, 68, 68, 0.16)"
+                        : "rgba(56, 189, 248, 0.16)",
+                      color: newsStabilityData.macro_news_bias === "BULLISH_GOLD"
+                        ? "#34d399"
+                        : newsStabilityData.macro_news_bias === "BEARISH_GOLD"
+                        ? "#f87171"
+                        : "#38bdf8",
+                    }}>
+                      NEWS BIAS: {newsStabilityData.macro_news_bias.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Automation Advice & Best Windows */}
+                <div style={{
+                  background: "#020617",
+                  borderRadius: "8px",
+                  padding: "10px 12px",
+                  border: "1px solid rgba(255,255,255,0.06)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                  fontSize: "11px"
+                }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                    <span style={{ color: "#e2e8f0" }}>
+                      <strong>MT5 Session Advice:</strong> {newsStabilityData.mt5_automation_advice}
+                    </span>
+                    <span style={{ color: "#f59e0b", fontFamily: "monospace", fontWeight: 700 }}>
+                      {newsStabilityData.current_time_ist} • Vol Ratio: {newsStabilityData.atr_volatility_ratio}x
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "10px", color: "#94a3b8" }}>
+                    🚫 <strong>Avoid Aggressive Scalping:</strong> {newsStabilityData.avoid_window_ist}
+                  </div>
+                </div>
+
+                {/* 4 Timeline Windows Strip */}
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(2, 1fr)", gap: "8px" }}>
+                  {newsStabilityData.timeline_windows.map((win) => (
+                    <div
+                      key={win.id}
+                      style={{
+                        background: win.is_active ? "rgba(56, 189, 248, 0.1)" : "#020617",
+                        border: `1px solid ${win.is_active ? "rgba(56, 189, 248, 0.5)" : "rgba(255,255,255,0.06)"}`,
+                        borderRadius: "8px",
+                        padding: "10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px"
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                        <span style={{ fontSize: "11px", fontWeight: 800, color: "#fff" }}>
+                          {win.is_active ? "🟢 ACTIVE: " : ""}{win.name}
+                        </span>
+                        <span style={{
+                          fontSize: "10px",
+                          fontWeight: 900,
+                          color: win.status === "OPTIMAL" ? "#34d399" : win.status === "MODERATE" ? "#fbbf24" : "#f87171"
+                        }}>
+                          {win.stability_score}% ({win.status})
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "10px", fontWeight: 700, color: "#38bdf8", fontFamily: "monospace" }}>
+                        ⏰ {win.window_ist}
+                      </div>
+                      <div style={{ fontSize: "10px", color: "#cbd5e1" }}>{win.win_profile}</div>
+                      <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>
+                        Best Bots: {win.recommended_strategies.join(" • ")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Live Gold News Headlines */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflowY: "auto" }}>
+                  {newsStabilityData.news.slice(0, 6).map((item, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        background: "rgba(2, 6, 23, 0.8)",
+                        border: "1px solid rgba(255,255,255,0.05)",
+                        borderRadius: "6px",
+                        padding: "8px 10px",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "10px",
+                        fontSize: "11px"
+                      }}
+                    >
+                      <div style={{ flex: 1 }}>
+                        <div style={{ color: "#f8fafc", fontWeight: 700, lineHeight: 1.35 }}>
+                          {item.link ? (
+                            <a href={item.link} target="_blank" rel="noreferrer" style={{ color: "#f8fafc", textDecoration: "none" }}>
+                              {item.title} ↗
+                            </a>
+                          ) : item.title}
+                        </div>
+                        <div style={{ fontSize: "9px", color: "var(--text-dim)", marginTop: "2px" }}>
+                          {item.source} • {item.published_at}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "3px" }}>
+                        <span style={{
+                          padding: "2px 6px",
+                          borderRadius: "4px",
+                          fontSize: "9px",
+                          fontWeight: 900,
+                          background: item.impact === "BULLISH_GOLD"
+                            ? "rgba(16, 185, 129, 0.2)"
+                            : item.impact === "BEARISH_GOLD"
+                            ? "rgba(239, 68, 68, 0.2)"
+                            : "rgba(148, 163, 184, 0.15)",
+                          color: item.impact === "BULLISH_GOLD"
+                            ? "#34d399"
+                            : item.impact === "BEARISH_GOLD"
+                            ? "#f87171"
+                            : "#94a3b8",
+                        }}>
+                          {item.impact === "BULLISH_GOLD" ? "📈 BULLISH" : item.impact === "BEARISH_GOLD" ? "📉 BEARISH" : "⚖️ NEUTRAL"}
+                        </span>
+                        {item.is_high_impact && (
+                          <span style={{ fontSize: "8px", fontWeight: 900, color: "#fca5a5" }}>
+                            ⚠️ HIGH VOLATILITY
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Fast & Short-Trading Strategy: Fair Value Gap (FVG) Liquidity Hunter */}
             {fvgData && (
@@ -1049,6 +1599,120 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                 </div>
               </div>
             )}
+
+            {/* Quick Win / Loss Trade Breakdown Snapshot (Always visible inside XAUUSD Analysis) */}
+            <div style={{
+              background: "rgba(15, 23, 42, 0.85)",
+              border: "1px solid rgba(255, 255, 255, 0.08)",
+              borderRadius: "12px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              marginTop: "16px"
+            }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <Award size={16} color="#34d399" />
+                  <span style={{ fontSize: "13px", fontWeight: 900, color: "#fff" }}>
+                    📊 XAUUSD WIN vs LOSS TRADE ANALYSIS ({tradesData.total_trades} TRADES)
+                  </span>
+                </div>
+
+                <button
+                  onClick={() => setActiveTab("LEDGER")}
+                  style={{
+                    padding: "4px 10px",
+                    fontSize: "10px",
+                    fontWeight: 800,
+                    borderRadius: "6px",
+                    border: "1px solid rgba(56, 189, 248, 0.4)",
+                    background: "rgba(56, 189, 248, 0.14)",
+                    color: "#38bdf8",
+                    cursor: "pointer"
+                  }}
+                >
+                  Open Full Trade Ledger & Filters →
+                </button>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(5, 1fr)", gap: "8px", background: "#020617", padding: "10px", borderRadius: "8px" }}>
+                <div>
+                  <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>WINS / PROFIT</div>
+                  <div style={{ fontSize: "13px", fontWeight: 900, color: "#34d399" }}>
+                    ✅ {tradesData.wins} (+${tradesData.gross_profit.toFixed(2)})
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>LOSSES / DRAWDOWN</div>
+                  <div style={{ fontSize: "13px", fontWeight: 900, color: "#f87171" }}>
+                    ❌ {tradesData.losses} (-${tradesData.gross_loss.toFixed(2)})
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>WIN RATE / PF</div>
+                  <div style={{ fontSize: "13px", fontWeight: 900, color: "#38bdf8" }}>
+                    {tradesData.win_rate}% • PF {tradesData.profit_factor}x
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>BEST / WORST TRADE</div>
+                  <div style={{ fontSize: "12px", fontWeight: 800 }}>
+                    <span style={{ color: "#34d399" }}>+${(tradesData.best_trade ?? 0).toFixed(2)}</span>
+                    {" / "}
+                    <span style={{ color: "#f87171" }}>${(tradesData.worst_trade ?? 0).toFixed(2)}</span>
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>NET P&L</div>
+                  <div style={{ fontSize: "13px", fontWeight: 900, color: tradesData.net_pnl >= 0 ? "#34d399" : "#f87171" }}>
+                    {tradesData.net_pnl >= 0 ? `+$${tradesData.net_pnl.toFixed(2)}` : `-$${Math.abs(tradesData.net_pnl).toFixed(2)}`}
+                  </div>
+                </div>
+              </div>
+
+              {/* Latest 5 Executed Trades Preview */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                {tradesData.trades.slice(0, 5).map((tr) => {
+                  const isWin = tr.pnl >= 0;
+                  return (
+                    <div
+                      key={tr.ticket}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "8px",
+                        background: "rgba(2, 6, 23, 0.7)",
+                        border: "1px solid rgba(255,255,255,0.05)",
+                        borderRadius: "6px",
+                        padding: "6px 10px",
+                        fontSize: "11px"
+                      }}
+                    >
+                      <span style={{ fontFamily: "monospace", color: "#38bdf8", fontWeight: 700 }}>#{tr.ticket}</span>
+                      <span style={{
+                        padding: "1px 6px",
+                        borderRadius: "4px",
+                        fontSize: "9px",
+                        fontWeight: 900,
+                        background: tr.status === "OPEN" ? "rgba(56,189,248,0.16)" : isWin ? "rgba(16,185,129,0.2)" : "rgba(239,68,68,0.2)",
+                        color: tr.status === "OPEN" ? "#38bdf8" : isWin ? "#34d399" : "#f87171"
+                      }}>
+                        {tr.status === "OPEN" ? "🟢 OPEN" : isWin ? "✅ WIN" : "❌ LOSS"}
+                      </span>
+                      <span style={{ fontWeight: 800, color: tr.side === "BUY" ? "#34d399" : "#f87171" }}>{tr.side} {tr.lots.toFixed(2)}</span>
+                      <span style={{ color: "#f59e0b", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {tr.strategy_name || tr.strategy}
+                      </span>
+                      <span style={{ fontFamily: "monospace", fontWeight: 900, color: isWin ? "#34d399" : "#f87171" }}>
+                        {isWin ? `+$${tr.pnl.toFixed(2)}` : `-$${Math.abs(tr.pnl).toFixed(2)}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* Right Column: Execution Controls & Account Telemetry */}
@@ -1985,8 +2649,44 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                 <div>
                   <span style={{ fontSize: "11px", color: "var(--text-dim)" }}>Net PnL: </span>
                   <strong style={{ color: tradesData.net_pnl >= 0 ? "#34d399" : "#f87171" }}>
-                    ${tradesData.net_pnl.toFixed(2)} USD
+                    {tradesData.net_pnl >= 0 ? `+$${tradesData.net_pnl.toFixed(2)}` : `-$${Math.abs(tradesData.net_pnl).toFixed(2)}`} USD
                   </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Improvised Quantitative Profit & Loss Analytics Strip */}
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(6, 1fr)", gap: "8px", background: "#020617", padding: "12px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.06)" }}>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>GROSS PROFIT (WINS)</div>
+                <div style={{ fontSize: "13px", fontWeight: 900, color: "#34d399" }}>+${tradesData.gross_profit.toFixed(2)}</div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>Avg Win: +${(tradesData.avg_win ?? 0).toFixed(2)}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>GROSS LOSS (LOSSES)</div>
+                <div style={{ fontSize: "13px", fontWeight: 900, color: "#f87171" }}>-${tradesData.gross_loss.toFixed(2)}</div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>Avg Loss: -${(tradesData.avg_loss ?? 0).toFixed(2)}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>BEST WINNING TRADE</div>
+                <div style={{ fontSize: "13px", fontWeight: 900, color: "#34d399" }}>+${(tradesData.best_trade ?? 0).toFixed(2)}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>WORST LOSING TRADE</div>
+                <div style={{ fontSize: "13px", fontWeight: 900, color: "#f87171" }}>${(tradesData.worst_trade ?? 0).toFixed(2)}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>PROFIT FACTOR</div>
+                <div style={{ fontSize: "13px", fontWeight: 900, color: "#38bdf8" }}>{tradesData.profit_factor}x</div>
+                <div style={{ fontSize: "9px", color: "#f59e0b" }}>Best TF: {tradesData.best_timeframe || "15m"}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: "9px", color: "var(--text-dim)" }}>TOP STRATEGY</div>
+                <div style={{ fontSize: "11px", fontWeight: 800, color: "#f59e0b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {tradesData.best_strategy || "N/A"}
+                </div>
+                <div style={{ width: "100%", height: "5px", background: "rgba(239,68,68,0.45)", borderRadius: "3px", marginTop: "4px", overflow: "hidden" }}>
+                  <div style={{ width: `${Math.min(100, tradesData.win_rate)}%`, height: "100%", background: "#34d399" }} />
                 </div>
               </div>
             </div>
@@ -2130,12 +2830,14 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginBottom: "6px" }}>
                   {[
                     { id: "all", label: "ALL" },
+                    { id: "TRENDLINE_BRK_RET", label: "TRENDLINE" },
                     { id: "GAP_FVG", label: "FVG" },
                     { id: "SCALPER_EMA", label: "EMA" },
                     { id: "BOLLINGER_REV", label: "BB" },
                     { id: "ORDER_BLOCK", label: "OB" },
                     { id: "CONSENSUS_ML", label: "ML" },
                     { id: "SWING_FLOW", label: "SWING" },
+                    { id: "MICRO_BURST", label: "BURST" },
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -2169,21 +2871,71 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                   }}
                 >
                   <option value="all">All Strategies</option>
+                  <option value="TRENDLINE_BRK_RET">THE FIX Break & Retest Trendline</option>
                   <option value="GAP_FVG">Fair Value Gap Hunter (Ultra-Short)</option>
                   <option value="SCALPER_EMA">High-Volume EMA Scalper (Ultra-Short)</option>
                   <option value="BOLLINGER_REV">Bollinger Mean-Reversion (Medium)</option>
                   <option value="ORDER_BLOCK">Order Block Breakout (Medium)</option>
                   <option value="CONSENSUS_ML">ML Consensus (Medium)</option>
                   <option value="SWING_FLOW">Macro Swing Flow (Long)</option>
+                  <option value="MICRO_BURST">Sub-Dollar Micro-Burst Scalper</option>
                 </select>
               </div>
 
-              {/* Status Filter & Emergency Actions */}
+              {/* Status & Win/Loss Outcome Filter + Emergency Actions */}
               <div>
                 <div style={{ fontSize: "10px", fontWeight: 800, color: "var(--text-dim)", marginBottom: "6px" }}>
-                  TRADE STATUS FILTER & ACTIONS:
+                  TRADE STATUS, WIN/LOSS OUTCOME & ACTIONS:
                 </div>
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    onClick={() => setLedgerOutcome("all")}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      borderRadius: "6px",
+                      border: ledgerOutcome === "all" ? "1px solid #f59e0b" : "1px solid rgba(255,255,255,0.1)",
+                      cursor: "pointer",
+                      background: ledgerOutcome === "all" ? "rgba(245, 158, 11, 0.2)" : "rgba(255,255,255,0.05)",
+                      color: ledgerOutcome === "all" ? "#fbbf24" : "#94a3b8"
+                    }}
+                  >
+                    ALL OUTCOMES
+                  </button>
+
+                  <button
+                    onClick={() => setLedgerOutcome("win")}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      borderRadius: "6px",
+                      border: ledgerOutcome === "win" ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.1)",
+                      cursor: "pointer",
+                      background: ledgerOutcome === "win" ? "rgba(16, 185, 129, 0.22)" : "rgba(255,255,255,0.05)",
+                      color: ledgerOutcome === "win" ? "#34d399" : "#94a3b8"
+                    }}
+                  >
+                    ✅ WINS ONLY ({tradesData.all_wins_count ?? tradesData.wins})
+                  </button>
+
+                  <button
+                    onClick={() => setLedgerOutcome("loss")}
+                    style={{
+                      padding: "4px 10px",
+                      fontSize: "10px",
+                      fontWeight: 800,
+                      borderRadius: "6px",
+                      border: ledgerOutcome === "loss" ? "1px solid #ef4444" : "1px solid rgba(255,255,255,0.1)",
+                      cursor: "pointer",
+                      background: ledgerOutcome === "loss" ? "rgba(239, 68, 68, 0.22)" : "rgba(255,255,255,0.05)",
+                      color: ledgerOutcome === "loss" ? "#f87171" : "#94a3b8"
+                    }}
+                  >
+                    ❌ LOSSES ONLY ({tradesData.all_losses_count ?? tradesData.losses})
+                  </button>
+
                   <button
                     onClick={() => setLedgerStatus("all")}
                     style={{
@@ -2286,6 +3038,7 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                     <th style={{ padding: "10px 12px" }}>EXEC TIME</th>
                     <th style={{ padding: "10px 12px" }}>SYMBOL</th>
                     <th style={{ padding: "10px 12px" }}>STATUS</th>
+                    <th style={{ padding: "10px 12px" }}>OUTCOME</th>
                     <th style={{ padding: "10px 12px" }}>SIDE</th>
                     <th style={{ padding: "10px 12px" }}>LOTS</th>
                     <th style={{ padding: "10px 12px" }}>ENTRY PRICE</th>
@@ -2300,7 +3053,7 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                 <tbody>
                   {tradesData.trades.length === 0 ? (
                     <tr>
-                      <td colSpan={13} style={{ padding: "32px", textAlign: "center", color: "var(--text-dim)" }}>
+                      <td colSpan={14} style={{ padding: "32px", textAlign: "center", color: "var(--text-dim)" }}>
                         No trades found matching the selected filters.
                       </td>
                     </tr>
@@ -2322,11 +3075,24 @@ export const XauusdHub: React.FC<XauusdHubProps> = ({ onBackToMain }) => {
                             borderRadius: "4px",
                             fontWeight: 800,
                             fontSize: "9px",
-                            background: t.status === "OPEN" ? "rgba(16,185,129,0.2)" : "rgba(148,163,184,0.15)",
-                            color: t.status === "OPEN" ? "#34d399" : "#94a3b8",
-                            border: `1px solid ${t.status === "OPEN" ? "rgba(16,185,129,0.4)" : "rgba(148,163,184,0.3)"}`
+                            background: t.status === "OPEN" ? "rgba(56,189,248,0.18)" : "rgba(148,163,184,0.15)",
+                            color: t.status === "OPEN" ? "#38bdf8" : "#94a3b8",
+                            border: `1px solid ${t.status === "OPEN" ? "rgba(56,189,248,0.4)" : "rgba(148,163,184,0.3)"}`
                           }}>
                             {t.status === "OPEN" ? "🟢 OPEN" : "🔒 CLOSED"}
+                          </span>
+                        </td>
+                        <td style={{ padding: "10px 12px" }}>
+                          <span style={{
+                            padding: "2px 7px",
+                            borderRadius: "4px",
+                            fontWeight: 900,
+                            fontSize: "9px",
+                            background: t.pnl >= 0 ? "rgba(16,185,129,0.22)" : "rgba(239,68,68,0.22)",
+                            color: t.pnl >= 0 ? "#34d399" : "#f87171",
+                            border: `1px solid ${t.pnl >= 0 ? "rgba(16,185,129,0.45)" : "rgba(239,68,68,0.45)"}`
+                          }}>
+                            {t.pnl >= 0 ? "✅ WIN" : "❌ LOSS"}
                           </span>
                         </td>
                         <td style={{ padding: "10px 12px" }}>

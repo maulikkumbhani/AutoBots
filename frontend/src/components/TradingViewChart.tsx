@@ -2,8 +2,21 @@ import React, { useEffect, useRef } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, IPriceLine, PriceScaleMode } from "lightweight-charts";
 import { Candle, IndicatorValues } from "../types";
 
+interface TrendlinePoint {
+  time: string;
+  value: number;
+}
+
+interface TrendlineSegments {
+  resistance?: TrendlinePoint[];
+  support?: TrendlinePoint[];
+  broken?: TrendlinePoint[];
+}
+
 interface Props {
   symbol?: string;
+  timeframe?: string;
+  currentPrice?: number | null;
   candles: Candle[];
   indicators?: IndicatorValues[];
   showEma9?: boolean;
@@ -11,11 +24,13 @@ interface Props {
   showEma50?: boolean;
   showBollinger?: boolean;
   showVolume?: boolean;
+  showTrendlines?: boolean;
   targetPrice?: number | null;
   stopLossPrice?: number | null;
   entryPrice?: number | null;
   targetHitTime?: string | null;
   priceVelocity?: number | null;
+  trendlineSegments?: TrendlineSegments | null;
   signalMarkers?: Array<{
     time: string;
     position: "aboveBar" | "belowBar";
@@ -34,11 +49,13 @@ export const TradingViewChart: React.FC<Props> = ({
   showEma50 = true,
   showBollinger = true,
   showVolume = true,
+  showTrendlines = true,
   targetPrice = null,
   stopLossPrice = null,
   entryPrice = null,
   targetHitTime = null,
   priceVelocity = null,
+  trendlineSegments = null,
   signalMarkers = [],
 }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -50,6 +67,9 @@ export const TradingViewChart: React.FC<Props> = ({
   const ema50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bbUpperSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bbLowerSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const resTrendSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const supTrendSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const brkTrendSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const targetLineRef = useRef<IPriceLine | null>(null);
   const stopLossLineRef = useRef<IPriceLine | null>(null);
   const entryLineRef = useRef<IPriceLine | null>(null);
@@ -225,6 +245,33 @@ export const TradingViewChart: React.FC<Props> = ({
       title: "BB Lower",
     });
 
+    resTrendSeriesRef.current = chart.addLineSeries({
+      color: "#ef4444",
+      lineWidth: 2,
+      lineStyle: 0,
+      lastValueVisible: true,
+      priceLineVisible: false,
+      title: "Resistance TL",
+    });
+
+    supTrendSeriesRef.current = chart.addLineSeries({
+      color: "#10b981",
+      lineWidth: 2,
+      lineStyle: 0,
+      lastValueVisible: true,
+      priceLineVisible: false,
+      title: "Support TL",
+    });
+
+    brkTrendSeriesRef.current = chart.addLineSeries({
+      color: "#f59e0b",
+      lineWidth: 2,
+      lineStyle: 2,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      title: "Retest Line",
+    });
+
     const handleResize = () => {
       if (chartContainerRef.current && chartRef.current) {
         const w = chartContainerRef.current.clientWidth;
@@ -384,6 +431,35 @@ export const TradingViewChart: React.FC<Props> = ({
       }
     }
 
+    // Trendlines overlay (THE FIX Break & Retest Resistance / Support / Broken Retest)
+    const formatTrendlineSeries = (pts: TrendlinePoint[] | undefined) => {
+      if (!showTrendlines || !pts || pts.length < 2) return [];
+      const sorted = pts
+        .map((pt) => ({
+          time: Math.floor(new Date(pt.time).getTime() / 1000) as any,
+          value: Number(pt.value),
+        }))
+        .filter((pt) => !isNaN(pt.time) && !isNaN(pt.value) && pt.value > 0)
+        .sort((a, b) => (a.time as number) - (b.time as number));
+      const deduped: typeof sorted = [];
+      for (const pt of sorted) {
+        if (deduped.length === 0 || (pt.time as number) > (deduped[deduped.length - 1].time as number)) {
+          deduped.push(pt);
+        }
+      }
+      return deduped;
+    };
+
+    if (resTrendSeriesRef.current) {
+      resTrendSeriesRef.current.setData(formatTrendlineSeries(trendlineSegments?.resistance));
+    }
+    if (supTrendSeriesRef.current) {
+      supTrendSeriesRef.current.setData(formatTrendlineSeries(trendlineSegments?.support));
+    }
+    if (brkTrendSeriesRef.current) {
+      brkTrendSeriesRef.current.setData(formatTrendlineSeries(trendlineSegments?.broken));
+    }
+
     // Signal Markers
     if (candleSeriesRef.current) {
       const formattedMarkers = signalMarkers
@@ -394,6 +470,7 @@ export const TradingViewChart: React.FC<Props> = ({
           shape: m.shape,
           text: m.text,
         }))
+        .filter((m) => !isNaN(m.time))
         .sort((a, b) => (a.time as number) - (b.time as number));
       candleSeriesRef.current.setMarkers(formattedMarkers);
     }
@@ -405,7 +482,7 @@ export const TradingViewChart: React.FC<Props> = ({
       isFirstLoadRef.current = false;
       lastSymbolRef.current = symbol;
     }
-  }, [candles, indicators, showEma9, showEma20, showEma50, showBollinger, showVolume, signalMarkers, symbol]);
+  }, [candles, indicators, showEma9, showEma20, showEma50, showBollinger, showVolume, showTrendlines, trendlineSegments, signalMarkers, symbol]);
 
   // Synchronize dynamic AI Target, Stop-Loss, and Entry horizontal price corridor lines
   useEffect(() => {

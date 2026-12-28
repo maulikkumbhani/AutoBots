@@ -116,3 +116,4 @@ class MT5ActivityLog(Base):
             "details": self.details,
             "timestamp": self.timestamp.isoformat() if self.timestamp else None,
         }
+

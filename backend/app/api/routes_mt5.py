@@ -1,16 +1,64 @@
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from typing import Dict, Any, List, Optional
+from datetime import datetime, timedelta
 import os
 import pandas as pd
+import pytz
 
 from app.execution.mt5_bridge import mt5_bridge
 from app.prediction.fvg_gap_scalper import FvgGapScalper
+from app.prediction.trendline_break_retest import trendline_engine
+from app.data.xauusd_news_intelligence import xauusd_news_engine
+from app.data.open_market_provider import open_market_provider
+from app.data.yahoo import YahooFinanceProvider
+from app.data.mock import MockDataProvider
 from app.execution.dynamic_volume_optimizer import volume_optimizer
 from app.execution.micro_burst_scalper import burst_engine
 from app.execution.database_sync import db_sync_manager
 
 router = APIRouter(prefix="/mt5/bridge", tags=["MT5 Trading Bridge"])
+_yahoo_provider = YahooFinanceProvider()
+_mock_provider = MockDataProvider()
+
+
+async def _load_xauusd_candles_df(
+    symbol: str = "XAUUSD",
+    timeframe: str = "15m",
+    days_back: int = 15,
+) -> tuple[pd.DataFrame, float]:
+    """Loads OHLCV DataFrame + live spot price using MT5 -> OpenMarket -> Yahoo -> Mock waterfall."""
+    live_q = mt5_bridge.get_live_broker_quote(symbol)
+    cur_price = float(live_q["price"]) if live_q and live_q.get("price") else mt5_bridge.get_current_spot(symbol)
+
+    mt5_candles = mt5_bridge.get_live_broker_candles(symbol)
+    if mt5_candles and len(mt5_candles) >= 35:
+        df = pd.DataFrame(mt5_candles)
+        if not df.empty and cur_price > 0:
+            cur_price = float(df["close"].iloc[-1])
+        return df, cur_price
+
+    open_df = await open_market_provider.fetch_real_candles(symbol, timeframe)
+    if open_df is not None and not open_df.empty and len(open_df) >= 35:
+        cur_price = float(open_df["close"].iloc[-1])
+        return open_df, cur_price
+
+    now = datetime.now(pytz.UTC)
+    start_time = now - timedelta(days=days_back)
+    try:
+        y_df = await _yahoo_provider.fetch_historical_candles(symbol, timeframe, start_time, now)
+        if y_df is not None and not y_df.empty:
+            cur_price = float(y_df["close"].iloc[-1])
+            return y_df, cur_price
+    except Exception:
+        pass
+
+    m_df = await _mock_provider.fetch_historical_candles(symbol, timeframe, start_time, now)
+    if m_df is not None and not m_df.empty:
+        cur_price = float(m_df["close"].iloc[-1])
+        return m_df, cur_price
+
+    return pd.DataFrame(), cur_price
 
 
 class VolumeConfigUpdate(BaseModel):
@@ -73,11 +121,18 @@ async def get_mt5_status() -> Dict[str, Any]:
 async def get_recorded_trades(
     timeframe: Optional[str] = Query("all", description="m1, m5, 15m, h1, h4, 1d, 1w, 1m, all"),
     period: Optional[str] = Query("all", description="today, week, month, all"),
-    strategy: Optional[str] = Query("all", description="GAP_FVG, SCALPER_EMA, BOLLINGER_REV, etc or all"),
+    strategy: Optional[str] = Query("all", description="GAP_FVG, SCALPER_EMA, BOLLINGER_REV, TRENDLINE_BRK_RET, etc or all"),
     status: Optional[str] = Query("all", description="open, closed, all"),
+    outcome: Optional[str] = Query("all", description="all, win, loss"),
 ) -> Dict[str, Any]:
-    """Returns recorded MT5 trades with timeframe, period, strategy, and status filtering."""
-    return mt5_bridge.get_recorded_trades(timeframe=timeframe, period=period, strategy=strategy, status=status)
+    """Returns recorded MT5 trades with timeframe, period, strategy, status, and win/loss outcome filtering."""
+    return mt5_bridge.get_recorded_trades(
+        timeframe=timeframe,
+        period=period,
+        strategy=strategy,
+        status=status,
+        outcome=outcome,
+    )
 
 
 @router.get("/strategy-performance")
@@ -336,3 +391,59 @@ async def force_database_sync() -> Dict[str, Any]:
         "message": f"Successfully synchronized {seeded} trades with local SQLite database.",
         "database_stats": stats,
     }
+
+
+class TrendlineAutoExecuteRequest(BaseModel):
+    symbol: str = "XAUUSD"
+    timeframe: str = "15m"
+    lots: Optional[float] = None
+    force_manual: bool = True
+    toggle_auto: Optional[bool] = None
+
+
+@router.get("/trendline-analysis")
+async def get_trendline_analysis(
+    symbol: str = Query("XAUUSD"),
+    timeframe: str = Query("15m"),
+) -> Dict[str, Any]:
+    """Runs THE FIX Break & Retest trendline strategy on live XAUUSD candles and returns BUY/SELL/EXIT calls & line segments."""
+    df, cur_price = await _load_xauusd_candles_df(symbol=symbol, timeframe=timeframe, days_back=15)
+    analysis = trendline_engine.analyze(df, current_price=cur_price)
+    analysis["symbol"] = symbol
+    analysis["timeframe"] = timeframe
+    analysis["auto_trade_trendline"] = mt5_bridge.auto_trade_trendline
+    return analysis
+
+
+@router.post("/trendline-auto-execute")
+async def execute_trendline_call(req: TrendlineAutoExecuteRequest) -> Dict[str, Any]:
+    """Toggles auto-execution mode or dispatches a Break & Retest BUY/SELL/EXIT action straight to MT5."""
+    if req.toggle_auto is not None:
+        mt5_bridge.auto_trade_trendline = bool(req.toggle_auto)
+        return {
+            "status": "SUCCESS",
+            "executed": False,
+            "auto_trade_trendline": mt5_bridge.auto_trade_trendline,
+            "message": f"Trendline Auto-MT5 execution {'ENABLED' if mt5_bridge.auto_trade_trendline else 'PAUSED'}.",
+        }
+
+    df, cur_price = await _load_xauusd_candles_df(symbol=req.symbol, timeframe=req.timeframe, days_back=15)
+    analysis = trendline_engine.analyze(df, current_price=cur_price)
+    analysis["symbol"] = req.symbol
+    res = mt5_bridge.execute_trendline_signal(analysis, lots=req.lots, force_manual=req.force_manual)
+    res["analysis"] = analysis
+    return res
+
+
+@router.get("/news-stability")
+async def get_xauusd_news_stability(
+    symbol: str = Query("XAUUSD"),
+    timeframe: str = Query("15m"),
+) -> Dict[str, Any]:
+    """Fetches real-time Gold macro news and evaluates IST market stability windows for optimal win-rate execution."""
+    df, _ = await _load_xauusd_candles_df(symbol=symbol, timeframe=timeframe, days_back=10)
+    news_items = await xauusd_news_engine.fetch_live_news()
+    report = xauusd_news_engine.evaluate_stability_timeline(df, news_items)
+    report["symbol"] = symbol
+    report["timeframe"] = timeframe
+    return report

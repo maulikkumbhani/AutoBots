@@ -482,3 +482,4 @@ class MT5DatabaseSyncManager:
 
 # Global Singleton Instance
 db_sync_manager = MT5DatabaseSyncManager()
+

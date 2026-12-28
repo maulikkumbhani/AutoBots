@@ -371,6 +371,10 @@ export interface RecordedMT5Trade {
   strategy_name: string;
   horizon: string;
   timeframe: string;
+  status?: "OPEN" | "CLOSED" | string;
+  is_closed?: boolean;
+  close_reason?: string;
+  closed_at?: string;
   success: boolean;
   executed_at: string;
 }
@@ -415,11 +419,14 @@ export async function fetchMT5Trades(
   timeframe: string = "all",
   period: string = "all",
   strategy: string = "all",
-  status: string = "all"
+  status: string = "all",
+  outcome: string = "all"
 ): Promise<{
   total_trades: number;
   open_count?: number;
   closed_count?: number;
+  all_wins_count?: number;
+  all_losses_count?: number;
   wins: number;
   losses: number;
   win_rate: number;
@@ -427,11 +434,17 @@ export async function fetchMT5Trades(
   gross_profit: number;
   gross_loss: number;
   profit_factor: number;
+  avg_win?: number;
+  avg_loss?: number;
+  best_trade?: number;
+  worst_trade?: number;
+  best_strategy?: string;
+  best_timeframe?: string;
   current_equity: number;
   current_balance: number;
   trades: RecordedMT5Trade[];
 }> {
-  const params = new URLSearchParams({ timeframe, period, strategy, status });
+  const params = new URLSearchParams({ timeframe, period, strategy, status, outcome });
   const res = await fetch(`${API_BASE}/mt5/bridge/trades?${params.toString()}`);
   if (!res.ok) throw new Error("Failed to fetch MT5 trades");
   return res.json();
@@ -944,5 +957,147 @@ export async function syncDatabaseNow(): Promise<{ status: string; message: stri
     method: "POST",
   });
   if (!res.ok) throw new Error("Failed to synchronize local database");
+  return res.json();
+}
+
+export interface TrendlinePointDTO {
+  time: string;
+  value: number;
+}
+
+export interface TrendlineEventDTO {
+  time: string;
+  type: "BUY" | "SELL" | "EXIT_LONG" | "EXIT_SHORT" | string;
+  price: number;
+  sl?: number;
+  tp?: number;
+  pnl_points?: number;
+  detail: string;
+}
+
+export interface TrendlineChartMarkerDTO {
+  time: string;
+  position: "aboveBar" | "belowBar";
+  color: string;
+  shape: "arrowUp" | "arrowDown" | "circle";
+  text: string;
+}
+
+export interface TrendlineAnalysisResponse {
+  symbol: string;
+  timeframe: string;
+  strategy_id: string;
+  strategy_name: string;
+  current_price: number;
+  atr: number;
+  action_call: string;
+  headline: string;
+  exit_alert: string | null;
+  recommended_side: "BUY" | "SELL";
+  entry_price: number;
+  stop_loss: number;
+  take_profit: number;
+  reward_risk_ratio: number;
+  resistance_level: number | null;
+  support_level: number | null;
+  resistance_touches: number;
+  support_touches: number;
+  auto_trade_trendline?: boolean;
+  state_machine: {
+    long_state: number;
+    short_state: number;
+    position_dir: number;
+  };
+  trendlines: {
+    resistance: TrendlinePointDTO[];
+    support: TrendlinePointDTO[];
+    broken: TrendlinePointDTO[];
+  };
+  markers: TrendlineChartMarkerDTO[];
+  recent_events: TrendlineEventDTO[];
+  timestamp: string;
+}
+
+export interface StabilityWindowDTO {
+  id: string;
+  name: string;
+  window_ist: string;
+  stability_score: number;
+  status: "OPTIMAL" | "MODERATE" | "VOLATILE" | string;
+  is_active: boolean;
+  win_profile: string;
+  recommended_strategies: string[];
+  risk_note: string;
+}
+
+export interface GoldNewsItemDTO {
+  title: string;
+  source: string;
+  link: string;
+  published_at: string;
+  impact: "BULLISH_GOLD" | "BEARISH_GOLD" | "NEUTRAL" | string;
+  confidence: number;
+  is_high_impact: boolean;
+  is_live: boolean;
+}
+
+export interface XauusdNewsStabilityResponse {
+  symbol: string;
+  timeframe: string;
+  current_time_ist: string;
+  current_time_utc: string;
+  stability_score: number;
+  stability_regime: string;
+  macro_news_bias: "BULLISH_GOLD" | "BEARISH_GOLD" | "NEUTRAL" | string;
+  atr_volatility_ratio: number;
+  current_atr_points: number;
+  high_impact_news_count: number;
+  can_auto_trade: boolean;
+  mt5_automation_advice: string;
+  active_window: StabilityWindowDTO;
+  best_stable_windows_ist: Array<{
+    name: string;
+    window_ist: string;
+    stability_score: number;
+    win_profile: string;
+  }>;
+  avoid_window_ist: string;
+  timeline_windows: StabilityWindowDTO[];
+  news: GoldNewsItemDTO[];
+}
+
+export async function fetchTrendlineAnalysis(
+  symbol: string = "XAUUSD",
+  timeframe: string = "15m"
+): Promise<TrendlineAnalysisResponse> {
+  const params = new URLSearchParams({ symbol, timeframe });
+  const res = await fetch(`${API_BASE}/mt5/bridge/trendline-analysis?${params.toString()}`);
+  if (!res.ok) throw new Error("Failed to fetch trendline analysis");
+  return res.json();
+}
+
+export async function executeTrendlineCall(payload: {
+  symbol?: string;
+  timeframe?: string;
+  lots?: number;
+  force_manual?: boolean;
+  toggle_auto?: boolean;
+}): Promise<any> {
+  const res = await fetch(`${API_BASE}/mt5/bridge/trendline-auto-execute`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error("Failed to execute trendline action on MT5");
+  return res.json();
+}
+
+export async function fetchXauusdNewsStability(
+  symbol: string = "XAUUSD",
+  timeframe: string = "15m"
+): Promise<XauusdNewsStabilityResponse> {
+  const params = new URLSearchParams({ symbol, timeframe });
+  const res = await fetch(`${API_BASE}/mt5/bridge/news-stability?${params.toString()}`);
+  if (!res.ok) throw new Error("Failed to fetch XAUUSD news & stability timeline");
   return res.json();
 }

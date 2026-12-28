@@ -178,6 +178,16 @@ class MT5BridgeManager:
             "baseline_wr": 86.5,
             "description": "Fires synchronized 10-50 micro-tickets capturing +$0.50 per ticket in milliseconds on tape flow bursts",
         },
+        "TRENDLINE_BRK_RET": {
+            "name": "THE FIX - Break & Retest Trendline",
+            "horizon": "Structure Trendline (5m - 4h)",
+            "default_tf": "15m",
+            "target_move": 6.50,
+            "stop_loss_move": 2.80,
+            "optimal_lots": 0.05,
+            "baseline_wr": 74.5,
+            "description": "3-step structural Break, Retest & Confirmation Close across opposing trendlines & clustered S&R targets",
+        },
     }
 
     def __init__(self):
@@ -191,6 +201,8 @@ class MT5BridgeManager:
         # Strategy Isolation & Dynamic 80/20 Allocation Controller
         self.active_strategy_filter: str = "ALL"
         self.allocation_mode: str = "DYNAMIC_WEIGHTED"  # "DYNAMIC_WEIGHTED", "SOLO_ISOLATION_100", "BALANCED_EQUAL"
+        self.auto_trade_trendline: bool = True
+        self._last_trendline_dispatch_key: str = ""
 
         self.symbol_map: Dict[str, str] = dict(DEFAULT_SYMBOL_MAP)
         self.pending_signals: List[Dict[str, Any]] = []
@@ -980,8 +992,9 @@ class MT5BridgeManager:
         period: Optional[str] = None,
         strategy: Optional[str] = None,
         status: Optional[str] = None,
+        outcome: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Returns recorded MT5 trades with full filtering by timeframe, date period, strategy, and open/closed status."""
+        """Returns recorded MT5 trades with filtering by timeframe, period, strategy, status, and win/loss outcome."""
         self.sync_file_telemetry()
         trades = list(self.executed_trades)
 
@@ -1008,6 +1021,7 @@ class MT5BridgeManager:
                     or (s_q in ["consensus_ml", "consensus", "ml"] and "consensus" in t_strat)
                     or (s_q in ["swing_flow", "swing", "macro"] and "swing" in t_strat)
                     or (s_q in ["micro_burst", "burst", "sub_dollar", "hft"] and "burst" in t_strat)
+                    or (s_q in ["trendline_brk_ret", "trendline", "brk_ret", "fix"] and "trendline" in t_strat)
                 ):
                     filtered_strat.append(t)
             trades = filtered_strat
@@ -1045,27 +1059,56 @@ class MT5BridgeManager:
                     filtered_period.append(t)
             trades = filtered_period
 
-        # 4. Separate Counts & Status Filter (all, open, closed)
+        # 4. Separate Counts & Status / Outcome Filters
         open_count = sum(1 for t in trades if t.get("status") == "OPEN")
         closed_count = sum(1 for t in trades if t.get("status") == "CLOSED")
-        
+        win_count_all = sum(1 for t in trades if float(t.get("pnl", 0.0) or 0.0) > 0)
+        loss_count_all = sum(1 for t in trades if float(t.get("pnl", 0.0) or 0.0) < 0)
+
         if status and status.strip().lower() != "all":
             st_req = status.strip().upper()
             trades = [t for t in trades if t.get("status") == st_req]
 
+        if outcome and outcome.strip().lower() != "all":
+            out_req = outcome.strip().lower()
+            if out_req in ["win", "wins", "profit"]:
+                trades = [t for t in trades if float(t.get("pnl", 0.0) or 0.0) > 0]
+            elif out_req in ["loss", "losses"]:
+                trades = [t for t in trades if float(t.get("pnl", 0.0) or 0.0) < 0]
+
         total_trades = len(trades)
-        wins = sum(1 for t in trades if t.get("pnl", 0.0) >= 0)
-        losses = sum(1 for t in trades if t.get("pnl", 0.0) < 0)
+        win_pnls = [float(t.get("pnl", 0.0) or 0.0) for t in trades if float(t.get("pnl", 0.0) or 0.0) > 0]
+        loss_pnls = [float(t.get("pnl", 0.0) or 0.0) for t in trades if float(t.get("pnl", 0.0) or 0.0) < 0]
+        wins = len(win_pnls)
+        losses = len(loss_pnls)
         win_rate = round((wins / total_trades * 100.0), 1) if total_trades > 0 else 0.0
-        gross_profit = sum(t.get("pnl", 0.0) for t in trades if t.get("pnl", 0.0) > 0)
-        gross_loss = abs(sum(t.get("pnl", 0.0) for t in trades if t.get("pnl", 0.0) < 0))
+        gross_profit = sum(win_pnls)
+        gross_loss = abs(sum(loss_pnls))
         net_pnl = round(gross_profit - gross_loss, 2)
-        profit_factor = round(gross_profit / max(gross_loss, 0.01), 2) if gross_loss > 0 else 1.0
+        profit_factor = round(gross_profit / max(gross_loss, 0.01), 2) if gross_loss > 0 else (1.0 if gross_profit == 0 else round(gross_profit, 2))
+        avg_win = round(gross_profit / wins, 2) if wins > 0 else 0.0
+        avg_loss = round(gross_loss / losses, 2) if losses > 0 else 0.0
+        best_trade = round(max(win_pnls), 2) if win_pnls else 0.0
+        worst_trade = round(min(loss_pnls), 2) if loss_pnls else 0.0
+
+        strat_net: Dict[str, float] = {}
+        tf_net: Dict[str, float] = {}
+        for t in trades:
+            s_key = str(t.get("strategy_name") or t.get("strategy") or "UNKNOWN")
+            tf_key = str(t.get("timeframe") or "15m")
+            p_val = float(t.get("pnl", 0.0) or 0.0)
+            strat_net[s_key] = strat_net.get(s_key, 0.0) + p_val
+            tf_net[tf_key] = tf_net.get(tf_key, 0.0) + p_val
+
+        best_strategy = max(strat_net.items(), key=lambda kv: kv[1])[0] if strat_net else "N/A"
+        best_timeframe = max(tf_net.items(), key=lambda kv: kv[1])[0] if tf_net else "N/A"
 
         return {
             "total_trades": total_trades,
             "open_count": open_count,
             "closed_count": closed_count,
+            "all_wins_count": win_count_all,
+            "all_losses_count": loss_count_all,
             "wins": wins,
             "losses": losses,
             "win_rate": win_rate,
@@ -1073,6 +1116,12 @@ class MT5BridgeManager:
             "gross_profit": round(gross_profit, 2),
             "gross_loss": round(gross_loss, 2),
             "profit_factor": profit_factor,
+            "avg_win": avg_win,
+            "avg_loss": avg_loss,
+            "best_trade": best_trade,
+            "worst_trade": worst_trade,
+            "best_strategy": best_strategy,
+            "best_timeframe": best_timeframe,
             "current_equity": self.account_info.get("equity", 100000.0),
             "current_balance": self.account_info.get("balance", 100000.0),
             "trades": list(reversed(trades)),
@@ -1284,6 +1333,96 @@ class MT5BridgeManager:
             "message": f"⚡ Fired {burst_count}x Millisecond Micro-Burst on {side.upper()} targeting +${cumulative_gain} USD.",
         }
 
+    def execute_trendline_signal(
+        self,
+        analysis: Dict[str, Any],
+        lots: Optional[float] = None,
+        force_manual: bool = False,
+    ) -> Dict[str, Any]:
+        """Dispatches BUY/SELL or EXIT actions from THE FIX Break & Retest trendline engine to MT5."""
+        action = str(analysis.get("action_call", "SCANNING")).upper()
+        sym = str(analysis.get("symbol", "XAUUSD")).upper()
+        entry_px = float(analysis.get("entry_price") or analysis.get("current_price") or self.get_current_spot(sym))
+        sl_px = float(analysis.get("stop_loss") or 0.0)
+        tp_px = float(analysis.get("take_profit") or 0.0)
+        rec_side = analysis.get("recommended_side")
+        chosen_lots = round(max(0.01, float(lots if lots and lots > 0 else self.default_lot_size)), 2)
+
+        if action in ("EXIT_LONG", "EXIT_SHORT"):
+            target_side = "BUY" if action == "EXIT_LONG" else "SELL"
+            closed_tickets = []
+            for t in list(self.executed_trades):
+                if t.get("status") == "OPEN" and t.get("side") == target_side:
+                    res = self.close_trade(t.get("ticket"), reason=f"TRENDLINE_{action}")
+                    if res.get("status") == "SUCCESS":
+                        closed_tickets.append(t.get("ticket"))
+            return {
+                "status": "SUCCESS",
+                "executed": len(closed_tickets) > 0,
+                "action_taken": action,
+                "closed_tickets": closed_tickets,
+                "auto_trade_trendline": self.auto_trade_trendline,
+                "message": (
+                    f"Trendline Exit Triggered ({action}): Closed {len(closed_tickets)} open {target_side} position(s)."
+                    if closed_tickets
+                    else f"Trendline Exit Alert ({action}): No open {target_side} positions to close."
+                ),
+            }
+
+        side_to_send: Optional[str] = None
+        if action in ("BUY", "SELL"):
+            side_to_send = action
+        elif force_manual and rec_side in ("BUY", "SELL"):
+            side_to_send = str(rec_side)
+
+        if not side_to_send:
+            return {
+                "status": "NO_SIGNAL",
+                "executed": False,
+                "action_taken": action,
+                "auto_trade_trendline": self.auto_trade_trendline,
+                "message": f"Trendline engine is currently {action} — awaiting clean break & retest confirmation.",
+            }
+
+        dispatch_key = f"{sym}:{side_to_send}:{round(entry_px, 1)}:{analysis.get('timestamp', '')}"
+        if not force_manual:
+            if not self.auto_trade_trendline:
+                return {
+                    "status": "AUTO_PAUSED",
+                    "executed": False,
+                    "action_taken": action,
+                    "auto_trade_trendline": False,
+                    "message": "Trendline Auto-MT5 dispatch is paused.",
+                }
+            if dispatch_key == self._last_trendline_dispatch_key:
+                return {
+                    "status": "DEDUPED",
+                    "executed": False,
+                    "action_taken": action,
+                    "auto_trade_trendline": True,
+                    "message": f"Signal {side_to_send} @ ${entry_px:.2f} already dispatched to MT5.",
+                }
+
+        sig = self.queue_signal(
+            symbol=sym,
+            side=side_to_send,
+            lots=chosen_lots,
+            price=entry_px,
+            stop_loss=sl_px,
+            take_profit=tp_px,
+            strategy="TRENDLINE_BRK_RET",
+            comment=f"FIX_{side_to_send}",
+        )
+        self._last_trendline_dispatch_key = dispatch_key
+        return {
+            "status": "SUCCESS",
+            "executed": True,
+            "action_taken": side_to_send,
+            "signal": sig,
+            "auto_trade_trendline": self.auto_trade_trendline,
+            "message": f"Executed THE FIX Trendline {side_to_send} {chosen_lots} lots @ ${entry_px:.2f} (SL: ${sl_px:.2f}, TP: ${tp_px:.2f})",
+        }
+
     def get_status(self) -> Dict[str, Any]:
         """Returns bridge status for frontend display."""
         self.sync_file_telemetry()
@@ -1310,6 +1449,7 @@ class MT5BridgeManager:
             "latest_executed_trades": self.executed_trades[-10:],
             "last_heartbeat": self.last_heartbeat.isoformat() if self.last_heartbeat else None,
             "active_strategy_filter": self.active_strategy_filter,
+            "auto_trade_trendline": self.auto_trade_trendline,
         }
 
 
