@@ -7,8 +7,10 @@ from typing import List, Dict, Any, Optional
 import pytz
 
 IST = pytz.timezone("Asia/Kolkata")
-JOURNAL_FILE_PATH = os.path.join(os.path.dirname(__file__), "master_audit_journal.json")
-CSV_FILE_PATH = os.path.join(os.path.dirname(__file__), "master_audit_journal.csv")
+_BASE_AUDIT_DIR = os.path.dirname(__file__)
+_USE_TMP_AUDIT = bool(os.environ.get("VERCEL")) or not os.access(_BASE_AUDIT_DIR, os.W_OK)
+JOURNAL_FILE_PATH = "/tmp/master_audit_journal.json" if _USE_TMP_AUDIT else os.path.join(_BASE_AUDIT_DIR, "master_audit_journal.json")
+CSV_FILE_PATH = "/tmp/master_audit_journal.csv" if _USE_TMP_AUDIT else os.path.join(_BASE_AUDIT_DIR, "master_audit_journal.csv")
 
 
 class MasterAuditStore:

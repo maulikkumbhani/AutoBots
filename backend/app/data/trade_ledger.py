@@ -4,7 +4,12 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 import pytz
 
-LEDGER_FILE_PATH = os.path.join(os.path.dirname(__file__), "persistent_trades.json")
+_BASE_LEDGER_DIR = os.path.dirname(__file__)
+LEDGER_FILE_PATH = (
+    "/tmp/persistent_trades.json"
+    if (os.environ.get("VERCEL") or not os.access(_BASE_LEDGER_DIR, os.W_OK))
+    else os.path.join(_BASE_LEDGER_DIR, "persistent_trades.json")
+)
 
 
 class TradeLedgerStore:

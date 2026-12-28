@@ -11,19 +11,38 @@ import {
   InstrumentSummary,
 } from "./types";
 
+const isLocalHost = (): boolean => {
+  if (typeof window === "undefined") return true;
+  const h = window.location.hostname;
+  return h === "localhost" || h === "127.0.0.1";
+};
+
+const isInvalidRemoteOverride = (url: string): boolean => {
+  const lower = url.trim().toLowerCase();
+  return (
+    lower.includes("localhost") ||
+    lower.includes("127.0.0.1") ||
+    lower.includes("autobots-quant-backend.onrender.com")
+  );
+};
+
 export const getApiBase = (): string => {
   if (typeof window !== "undefined") {
     const custom = localStorage.getItem("autobots_api_url");
     if (custom && custom.trim()) {
-      return custom.trim().replace(/\/+$/, "") + "/api/v1";
+      if (!isLocalHost() && isInvalidRemoteOverride(custom)) {
+        localStorage.removeItem("autobots_api_url");
+      } else {
+        return custom.trim().replace(/\/+$/, "") + "/api/v1";
+      }
     }
     const envUrl = (import.meta as any).env?.VITE_API_BASE_URL;
-    if (envUrl && envUrl.trim()) {
+    if (envUrl && envUrl.trim() && (isLocalHost() || !isInvalidRemoteOverride(envUrl))) {
       return envUrl.trim().replace(/\/+$/, "") + "/api/v1";
     }
-    // Production Cloud Fallback: If hosted on Vercel or any remote domain, connect to Render backend
-    if (window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-      return "https://autobots-quant-backend.onrender.com/api/v1";
+    // Same-origin serverless FastAPI routing on Vercel / remote deployments
+    if (!isLocalHost()) {
+      return `${window.location.origin}/api/v1`;
     }
     return `http://${window.location.hostname || "127.0.0.1"}:8000/api/v1`;
   }
@@ -33,9 +52,15 @@ export const getApiBase = (): string => {
 export const getStoredApiUrl = (): string => {
   if (typeof window !== "undefined") {
     const custom = localStorage.getItem("autobots_api_url");
-    if (custom && custom.trim()) return custom;
-    if (window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-      return "https://autobots-quant-backend.onrender.com";
+    if (custom && custom.trim()) {
+      if (!isLocalHost() && isInvalidRemoteOverride(custom)) {
+        localStorage.removeItem("autobots_api_url");
+      } else {
+        return custom;
+      }
+    }
+    if (!isLocalHost()) {
+      return window.location.origin;
     }
     return `http://${window.location.hostname || "127.0.0.1"}:8000`;
   }
@@ -44,10 +69,15 @@ export const getStoredApiUrl = (): string => {
 
 export const setStoredApiUrl = (url: string) => {
   if (typeof window !== "undefined") {
-    if (!url || !url.trim() || url.trim() === "http://localhost:8000") {
+    const trimmed = (url || "").trim().replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
+    if (
+      !trimmed ||
+      trimmed === "http://localhost:8000" ||
+      (!isLocalHost() && trimmed === window.location.origin)
+    ) {
       localStorage.removeItem("autobots_api_url");
     } else {
-      localStorage.setItem("autobots_api_url", url.trim().replace(/\/api\/v1\/?$/, ""));
+      localStorage.setItem("autobots_api_url", trimmed);
     }
   }
 };
@@ -56,8 +86,8 @@ export async function checkBackendHealth(): Promise<{ ok: boolean; url: string; 
   const base = getApiBase();
   const rootUrl = base.replace(/\/api\/v1\/?$/, "");
   try {
-    const res = await fetch(`${rootUrl}/docs`, { method: "HEAD", signal: AbortSignal.timeout(3000) });
-    return { ok: res.status < 500, url: rootUrl };
+    const res = await fetch(`${base}/health`, { method: "GET", signal: AbortSignal.timeout(8000) });
+    return { ok: res.ok, url: rootUrl };
   } catch (err: any) {
     return { ok: false, url: rootUrl, error: err?.message || "Connection refused" };
   }

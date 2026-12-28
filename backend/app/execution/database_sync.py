@@ -1,4 +1,5 @@
 import os
+import shutil
 import sqlite3
 import asyncio
 import logging
@@ -7,7 +8,25 @@ from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger("AutoBot.DatabaseSync")
 
-DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../market_intelligence.db"))
+_BUNDLED_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../market_intelligence.db"))
+
+
+def _resolve_db_path() -> str:
+    """Uses /tmp SQLite on read-only serverless runtimes (e.g. Vercel) while keeping local DB on desktop."""
+    is_serverless = bool(os.environ.get("VERCEL"))
+    parent_dir = os.path.dirname(_BUNDLED_DB_PATH)
+    if is_serverless or not os.access(parent_dir, os.W_OK):
+        tmp_path = "/tmp/market_intelligence.db"
+        if os.path.exists(_BUNDLED_DB_PATH) and not os.path.exists(tmp_path):
+            try:
+                shutil.copyfile(_BUNDLED_DB_PATH, tmp_path)
+            except Exception:
+                pass
+        return tmp_path
+    return _BUNDLED_DB_PATH
+
+
+DB_PATH = _resolve_db_path()
 
 
 class MT5DatabaseSyncManager:

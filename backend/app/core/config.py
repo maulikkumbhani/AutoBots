@@ -1,15 +1,22 @@
+import os
 from typing import List, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
+
+_DEFAULT_DB_URL = (
+    "sqlite+aiosqlite:////tmp/market_intelligence.db"
+    if os.environ.get("VERCEL")
+    else "sqlite+aiosqlite:///./market_intelligence.db"
+)
 
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "AI Market Intelligence & Paper Trading Platform"
     API_V1_STR: str = "/api/v1"
     
-    # Database configuration (defaults to SQLite async for seamless local zero-dependency operation)
+    # Database configuration (defaults to SQLite async; uses /tmp on Vercel serverless)
     DATABASE_URL: str = Field(
-        default="sqlite+aiosqlite:///./market_intelligence.db",
+        default=_DEFAULT_DB_URL,
         description="Async SQLAlchemy database URL (e.g. postgresql+asyncpg://... or sqlite+aiosqlite:///...)",
     )
     

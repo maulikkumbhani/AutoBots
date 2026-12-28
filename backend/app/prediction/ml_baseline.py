@@ -1,8 +1,15 @@
 from typing import Dict, Any, List, Optional
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from app.prediction.base import BasePredictionModel
+
+try:
+    from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+    _HAS_SKLEARN = True
+except ImportError:
+    HistGradientBoostingClassifier = None
+    RandomForestClassifier = None
+    _HAS_SKLEARN = False
 
 
 class MLBaselineModel(BasePredictionModel):
@@ -98,19 +105,33 @@ class MLBaselineModel(BasePredictionModel):
         neutral_band = 0.15
         y_train = np.where(y_raw > neutral_band, 2, np.where(y_raw < -neutral_band, 0, 1))
 
-        # Train model strictly on historical rows
-        model = RandomForestClassifier(n_estimators=35, max_depth=4, random_state=42)
-        model.fit(X_train, y_train)
+        if _HAS_SKLEARN and RandomForestClassifier is not None:
+            # Train model strictly on historical rows
+            model = RandomForestClassifier(n_estimators=35, max_depth=4, random_state=42)
+            model.fit(X_train, y_train)
 
-        # Predict on latest row (as of cutoff)
-        X_latest = feat_df.iloc[[-1]]
-        probs = model.predict_proba(X_latest)[0]
+            # Predict on latest row (as of cutoff)
+            X_latest = feat_df.iloc[[-1]]
+            probs = model.predict_proba(X_latest)[0]
 
-        # Map classes correctly
-        classes = list(model.classes_)
-        prob_down = float(probs[classes.index(0)]) if 0 in classes else 0.1
-        prob_side = float(probs[classes.index(1)]) if 1 in classes else 0.1
-        prob_up = float(probs[classes.index(2)]) if 2 in classes else 0.1
+            # Map classes correctly
+            classes = list(model.classes_)
+            prob_down = float(probs[classes.index(0)]) if 0 in classes else 0.1
+            prob_side = float(probs[classes.index(1)]) if 1 in classes else 0.1
+            prob_up = float(probs[classes.index(2)]) if 2 in classes else 0.1
+        else:
+            # Lightweight pure-NumPy ridge correlation classifier for serverless environments
+            X_mat = X_train.to_numpy(dtype=float)
+            x_mean = X_mat.mean(axis=0)
+            x_std = np.where(X_mat.std(axis=0) > 1e-6, X_mat.std(axis=0), 1.0)
+            X_norm = (X_mat - x_mean) / x_std
+            y_cont = np.clip(y_raw.to_numpy(dtype=float), -2.0, 2.0)
+            weights = np.linalg.lstsq(X_norm, y_cont, rcond=None)[0]
+            x_latest_norm = (feat_df.iloc[-1].to_numpy(dtype=float) - x_mean) / x_std
+            score = float(np.tanh(np.dot(x_latest_norm, weights) * 1.25))
+            prob_up = float(max(0.1, 0.35 + max(0.0, score) * 0.45))
+            prob_down = float(max(0.1, 0.35 + max(0.0, -score) * 0.45))
+            prob_side = float(max(0.12, 0.30 - abs(score) * 0.18))
 
         # Re-normalize
         total = prob_down + prob_side + prob_up

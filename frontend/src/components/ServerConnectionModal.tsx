@@ -51,8 +51,14 @@ export const ServerConnectionModal: React.FC<Props> = ({
   };
 
   const handleResetDefault = () => {
-    setUrlInput("http://localhost:8000");
-    setStoredApiUrl("http://localhost:8000");
+    const defaultUrl =
+      typeof window !== "undefined" &&
+      window.location.hostname !== "localhost" &&
+      window.location.hostname !== "127.0.0.1"
+        ? window.location.origin
+        : "http://localhost:8000";
+    setUrlInput(defaultUrl);
+    setStoredApiUrl("");
     setTestResult(null);
     onConnectionChanged();
   };
@@ -224,7 +230,7 @@ export const ServerConnectionModal: React.FC<Props> = ({
                   textDecoration: "underline",
                 }}
               >
-                Reset to localhost:8000
+                Reset to Default ({typeof window !== "undefined" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" ? "Cloud Same-Origin" : "localhost:8000"})
               </button>
             </div>
           </div>

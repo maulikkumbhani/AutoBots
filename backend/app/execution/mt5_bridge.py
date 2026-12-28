@@ -466,7 +466,9 @@ class MT5BridgeManager:
         return signal
 
     def _get_mql5_files_dirs(self) -> List[str]:
-        """Returns candidate directories for MT5 MQL5/Files on macOS Wine."""
+        """Returns candidate directories for MT5 MQL5/Files on macOS Wine (disabled on serverless)."""
+        if os.environ.get("VERCEL") or not os.path.exists("/Users/maulikkumbhani"):
+            return []
         base_user = "/Users/maulikkumbhani/Library/Application Support/net.metaquotes.wine.metatrader5"
         return [
             os.path.join(base_user, "drive_c/Program Files/MetaTrader 5/MQL5/Files"),
