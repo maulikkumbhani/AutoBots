@@ -118,11 +118,11 @@ async def get_candles(
     except Exception:
         df = await mock_provider.fetch_historical_candles(symbol, timeframe, start_time, now)
 
-    # Sync live tick only if available and within sensible deviation (prevents giant bar artifact)
+    # Sync live tick only if available and within tight deviation (prevents vertical spike candles)
     live_price = trading_bot.live_prices.get(symbol)
     if not df.empty and live_price and live_price > 0:
         last_close = float(df.iloc[-1]["close"])
-        if abs(live_price - last_close) / max(last_close, 1e-6) < 0.25:
+        if abs(live_price - last_close) / max(last_close, 1e-6) < 0.025:
             last_idx = df.index[-1]
             df.loc[last_idx, "close"] = live_price
             df.loc[last_idx, "high"] = max(df.loc[last_idx, "high"], live_price)

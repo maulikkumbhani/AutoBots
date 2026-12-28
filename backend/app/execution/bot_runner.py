@@ -422,8 +422,8 @@ class AutoTradingBot:
         else:
             real_base = 1000.0
 
-        # Sanity check: prevent runaway price drift (e.g. NIFTY drifting to 54,000)
-        if price and abs(price - real_base) / max(real_base, 1.0) > 0.10:
+        # Sanity check: prevent runaway price drift (keeps ticks tightly aligned with real spot)
+        if price and abs(price - real_base) / max(real_base, 1.0) > 0.05:
             price = real_base
             self.live_prices[symbol] = price
             if candle:

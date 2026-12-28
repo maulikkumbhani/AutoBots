@@ -414,9 +414,9 @@ export const App: React.FC = () => {
           const lastIdx = updated.length - 1;
           const last = { ...updated[lastIdx] };
 
-          // Sanity check: prevent corrupted spikes across mismatched symbols
+          // Tight sanity check (<2.5%) prevents mismatched provider ticks from crushing candle scale
           const diffPct = Math.abs(tick.price - last.close) / Math.max(last.close, 0.0001);
-          if (diffPct > 0.25) {
+          if (diffPct > 0.025) {
             return prevCandles;
           }
 
@@ -583,44 +583,46 @@ export const App: React.FC = () => {
     }
   };
 
-  // Prediction Markers (displaying past forecast success/failures directly on candle timestamps)
-  const predictionMarkers = predictionRecords
-    .filter((r) => r.instrument_symbol === selectedSymbol && r.cutoff_timestamp)
-    .map((r) => {
-      const isSuccess = r.is_correct === true;
-      const isFail = r.is_correct === false;
-      const isUp = r.direction === "up";
+  // Prediction Markers: cap to at most 1 active forecast + recent distinct resolved markers to prevent stacking
+  const latestCandleClose = candles.length > 0 ? candles[candles.length - 1].close : 0;
+  const relevantPreds = predictionRecords.filter((r) => {
+    if (r.instrument_symbol !== selectedSymbol || !r.cutoff_timestamp) return false;
+    if (latestCandleClose > 0 && r.target_price && Math.abs(r.target_price - latestCandleClose) / latestCandleClose > 0.06) {
+      return false;
+    }
+    return true;
+  });
 
-      let position: "aboveBar" | "belowBar" = isUp ? "belowBar" : "aboveBar";
-      let color = "#38bdf8";
-      let shape: "arrowUp" | "arrowDown" | "circle" = "circle";
-      let hitSuffix = "";
-      if (r.estimated_target_hit_time) {
-        try {
-          const tStr = new Date(r.estimated_target_hit_time).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-          hitSuffix = ` [ETA ${tStr}]`;
-        } catch {}
-      }
-      let text = `AI ${r.horizon} ${r.direction.toUpperCase()} TGT: ${r.target_price}${hitSuffix}`;
+  const resolvedPreds = relevantPreds.filter((r) => r.is_correct !== null && r.is_correct !== undefined).slice(0, 6);
+  const latestActivePred = relevantPreds.filter((r) => r.is_correct === null || r.is_correct === undefined).slice(0, 1);
 
-      if (isSuccess) {
-        color = "#10b981";
-        shape = isUp ? "arrowUp" : "arrowDown";
-        text = `✔ ${r.horizon} HIT (+${Math.abs(r.realized_return_pct || 0.25).toFixed(2)}%)`;
-      } else if (isFail) {
-        color = "#ef4444";
-        shape = isUp ? "arrowDown" : "arrowUp";
-        text = `✖ ${r.horizon} STOPPED (${r.realized_return_pct ? r.realized_return_pct.toFixed(2) : "-0.3"}%)`;
-      }
+  const predictionMarkers = [...resolvedPreds, ...latestActivePred].map((r) => {
+    const isSuccess = r.is_correct === true;
+    const isFail = r.is_correct === false;
+    const isUp = r.direction === "up";
 
-      return {
-        time: r.cutoff_timestamp,
-        position,
-        color,
-        shape,
-        text,
-      };
-    });
+    const position: "aboveBar" | "belowBar" = isUp ? "belowBar" : "aboveBar";
+    let color = "#38bdf8";
+    let shape: "arrowUp" | "arrowDown" | "circle" = isUp ? "arrowUp" : "arrowDown";
+    let text = `AI ${r.horizon} ${isUp ? "▲" : "▼"} ${Number(r.target_price).toFixed(2)}`;
+
+    if (isSuccess) {
+      color = "#10b981";
+      text = `✔ ${r.horizon} (+${Math.abs(r.realized_return_pct || 0.25).toFixed(2)}%)`;
+    } else if (isFail) {
+      color = "#ef4444";
+      shape = isUp ? "arrowDown" : "arrowUp";
+      text = `✖ ${r.horizon} (-${Math.abs(r.realized_return_pct || 0.3).toFixed(2)}%)`;
+    }
+
+    return {
+      time: r.cutoff_timestamp,
+      position,
+      color,
+      shape,
+      text,
+    };
+  });
 
   // Convert active positions into chart trade execution markers
   const positionMarkers = positions
@@ -1581,22 +1583,25 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* TradingView Chart */}
-            <TradingViewChart
-              symbol={selectedSymbol}
-              candles={candles}
-              indicators={indicators}
-              showEma9={showEma9}
-              showEma20={showEma20}
-              showEma50={showEma50}
-              showBollinger={showBollinger}
-              targetPrice={currentForecast?.target_price}
-              stopLossPrice={currentForecast?.stop_loss}
-              entryPrice={currentForecast?.as_of_price}
-              targetHitTime={currentForecast?.estimated_target_hit_time}
-              priceVelocity={currentForecast?.price_velocity_pts_per_sec}
-              signalMarkers={signalMarkers}
-            />
+            {/* TradingView / Exness Pro Chart */}
+            <div style={{ height: "520px", display: "flex", flexDirection: "column" }}>
+              <TradingViewChart
+                symbol={selectedSymbol}
+                timeframe={timeframe}
+                candles={candles}
+                indicators={indicators}
+                showEma9={showEma9}
+                showEma20={showEma20}
+                showEma50={showEma50}
+                showBollinger={showBollinger}
+                targetPrice={currentForecast?.target_price}
+                stopLossPrice={currentForecast?.stop_loss}
+                entryPrice={currentForecast?.as_of_price}
+                targetHitTime={currentForecast?.estimated_target_hit_time}
+                priceVelocity={currentForecast?.price_velocity_pts_per_sec}
+                signalMarkers={signalMarkers}
+              />
+            </div>
           </div>
 
           {/* Module Tabs Navigation with Simplified / Pro Toggle */}
