@@ -1,10 +1,17 @@
 from datetime import datetime, timedelta
 import asyncio
-from typing import Dict
+from typing import Dict, Tuple
+import httpx
 import pandas as pd
 import pytz
-import yfinance as yf
 from app.data.base import BaseDataProvider
+
+try:
+    import yfinance as yf
+    _HAS_YFINANCE = True
+except ImportError:
+    yf = None
+    _HAS_YFINANCE = False
 
 
 class YahooFinanceProvider(BaseDataProvider):
@@ -117,6 +124,51 @@ class YahooFinanceProvider(BaseDataProvider):
             return self.SYMBOL_MAP[symbol]
         return symbol
 
+    async def _fetch_yahoo_chart_http(
+        self, normalized_sym: str, interval: str, range_str: str
+    ) -> Tuple[pd.DataFrame, Dict[str, float]]:
+        """Lightweight HTTP client for Yahoo v8 chart JSON (used when yfinance is omitted on serverless)."""
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{normalized_sym}"
+        params = {"interval": interval, "range": range_str}
+        headers = {"User-Agent": "Mozilla/5.0 (AutoBots Quant Terminal)"}
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.get(url, params=params, headers=headers)
+                if resp.status_code != 200:
+                    return pd.DataFrame(), {}
+                payload = resp.json()
+            result = (payload.get("chart") or {}).get("result") or []
+            if not result:
+                return pd.DataFrame(), {}
+            item = result[0]
+            meta = item.get("meta") or {}
+            timestamps = item.get("timestamp") or []
+            quote = ((item.get("indicators") or {}).get("quote") or [{}])[0]
+            if not timestamps or not quote:
+                return pd.DataFrame(), {}
+
+            df = pd.DataFrame({
+                "timestamp": pd.to_datetime(timestamps, unit="s", utc=True),
+                "open": quote.get("open"),
+                "high": quote.get("high"),
+                "low": quote.get("low"),
+                "close": quote.get("close"),
+                "volume": quote.get("volume") or [0.0] * len(timestamps),
+            }).dropna(subset=["close"])
+            df["open"] = df["open"].fillna(df["close"])
+            df["high"] = df["high"].fillna(df["close"])
+            df["low"] = df["low"].fillna(df["close"])
+            df["volume"] = df["volume"].fillna(0.0)
+            fast_meta = {
+                "last_price": float(meta.get("regularMarketPrice") or 0.0),
+                "open": float(meta.get("chartPreviousClose") or 0.0),
+                "day_high": float(meta.get("regularMarketDayHigh") or 0.0),
+                "day_low": float(meta.get("regularMarketDayLow") or 0.0),
+            }
+            return df, fast_meta
+        except Exception:
+            return pd.DataFrame(), {}
+
     async def fetch_historical_candles(
         self,
         symbol: str,
@@ -126,17 +178,17 @@ class YahooFinanceProvider(BaseDataProvider):
     ) -> pd.DataFrame:
         normalized_sym = self.normalize_symbol(symbol)
         interval = self.TIMEFRAME_MAP.get(timeframe, "15m")
+        p = "5d" if timeframe in ["1m", "5m"] else ("1mo" if timeframe in ["15m", "1h"] else "6mo")
+
+        if not _HAS_YFINANCE:
+            df, meta = await self._fetch_yahoo_chart_http(normalized_sym, interval, p)
+            if df.empty:
+                return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+            df = df[["timestamp", "open", "high", "low", "close", "volume"]].sort_values("timestamp").reset_index(drop=True)
+            return await self._bridge_to_live_now(df, symbol, timeframe, end_time, meta=meta)
 
         def _fetch_history():
             ticker = yf.Ticker(normalized_sym)
-            # Choose period based on timeframe
-            if timeframe in ["1m", "5m"]:
-                p = "5d"
-            elif timeframe in ["15m", "1h"]:
-                p = "1mo"
-            else:
-                p = "6mo"
-            
             try:
                 hist = ticker.history(period=p, interval=interval, auto_adjust=False)
                 if not hist.empty:
@@ -205,6 +257,7 @@ class YahooFinanceProvider(BaseDataProvider):
         symbol: str,
         timeframe: str,
         end_time: datetime,
+        meta: Dict[str, float] = None,
     ) -> pd.DataFrame:
         """
         Bridges the gap between delayed historical bar endpoints and the real-time live market.
@@ -224,16 +277,26 @@ class YahooFinanceProvider(BaseDataProvider):
             "1d": 86400,
         }.get(timeframe, 900)
 
-        # Fetch up-to-the-second fast info
-        normalized_sym = self.normalize_symbol(symbol)
-        loop = asyncio.get_running_loop()
-        ticker = await loop.run_in_executor(None, lambda: yf.Ticker(normalized_sym))
-        fi = getattr(ticker, "fast_info", None)
+        live_p = 0.0
+        day_open = 0.0
+        day_high = 0.0
+        day_low = 0.0
 
-        live_p = float(getattr(fi, "last_price", 0) or 0)
-        day_open = float(getattr(fi, "open", 0) or 0)
-        day_high = float(getattr(fi, "day_high", 0) or 0)
-        day_low = float(getattr(fi, "day_low", 0) or 0)
+        if meta:
+            live_p = float(meta.get("last_price", 0) or 0)
+            day_open = float(meta.get("open", 0) or 0)
+            day_high = float(meta.get("day_high", 0) or 0)
+            day_low = float(meta.get("day_low", 0) or 0)
+        elif _HAS_YFINANCE:
+            normalized_sym = self.normalize_symbol(symbol)
+            loop = asyncio.get_running_loop()
+            ticker = await loop.run_in_executor(None, lambda: yf.Ticker(normalized_sym))
+            fi = getattr(ticker, "fast_info", None)
+
+            live_p = float(getattr(fi, "last_price", 0) or 0)
+            day_open = float(getattr(fi, "open", 0) or 0)
+            day_high = float(getattr(fi, "day_high", 0) or 0)
+            day_low = float(getattr(fi, "day_low", 0) or 0)
 
         if live_p <= 0:
             live_p = float(df["close"].iloc[-1])
@@ -325,6 +388,16 @@ class YahooFinanceProvider(BaseDataProvider):
 
     async def fetch_latest_quote(self, symbol: str) -> dict:
         normalized_sym = self.normalize_symbol(symbol)
+        if not _HAS_YFINANCE:
+            df, meta = await self._fetch_yahoo_chart_http(normalized_sym, "5m", "1d")
+            price = float(meta.get("last_price") or (df["close"].iloc[-1] if not df.empty else 0.0))
+            return {
+                "symbol": symbol,
+                "price": price,
+                "timestamp": datetime.now(pytz.UTC),
+                "volume": 0.0,
+            }
+
         loop = asyncio.get_running_loop()
         ticker = await loop.run_in_executor(None, lambda: yf.Ticker(normalized_sym))
         

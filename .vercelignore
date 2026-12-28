@@ -1,0 +1,11 @@
+backend/venv/
+backend/tests/
+backend/market_intelligence.db
+backend/*.db
+backend/app/data/master_audit_journal.json
+backend/app/data/master_audit_journal.csv
+backend/app/data/persistent_trades.json
+**/__pycache__/
+*.pyc
+frontend/node_modules/
+indicators/
